@@ -302,10 +302,38 @@ class KopfPanel extends Panel {
       if (selectedRooms.size === 0) Trigger.startCleaning(this.did);
       else Trigger.startCustomRoomCleaning(this.did);
     };
+    if (new URLSearchParams(location.search).get('holo') === '1') this._holoKnopf(start);
     stop.innerHTML = uiIcon('stop', 20);
     stop.onclick = () => Trigger.stopCleaning(this.did);
     home.innerHTML = uiIcon('home', 20);
     home.onclick = () => Trigger.chargeHome(this.did);
+  }
+
+  // lokal 16.12.2026 (Saugroboter-Chat, nur mit ?holo=1): Start wird Pause, Pause wird Weiter. Die Beschriftung folgt
+  // nur dem gemeldeten Zustand; kommt 10 s lang keine Änderung, steht kurz „Keine Antwort“ da.
+  _holoKnopf(start) {
+    const st = this.vst.state;
+    if (this._warte && this._warte.von !== st) { clearTimeout(this._warte.uhr); this._warte = null; }
+    const pause = [1, 7, 12, 25, 27, 37, 38, 97, 101].includes(st), weiter = [3, 102].includes(st);
+    start.style.background = pause ? '#e8961e' : '';
+    start.disabled = !!this._warte;
+    start.style.opacity = this._warte ? '.55' : '';
+    const svg = d => `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="${d}"/></svg>`;
+    let bild = pause ? svg('M7 5h3.5v14H7zM13.5 5H17v14h-3.5z') : uiIcon('start', 18);
+    let text = pause ? 'Pause' : weiter ? 'Weiter' : t('panel.kopf.start-knopf');
+    if (this._warte) { bild = ''; text = this._warte.stumm ? 'Keine Antwort' : 'Moment …'; }
+    start.innerHTML = bild + `<span class="abtext">${text}</span>`;
+    if (!pause && !weiter) return;
+    start.onclick = () => {
+      if (this._warte) return;
+      const w = this._warte = { von: st };
+      Daten.setState(`dreame.0.${this.did}.remote.${pause ? 'pause' : 'start-clean'}`, true);
+      w.uhr = setTimeout(() => {
+        w.stumm = true; this._renderButtons();
+        w.uhr = setTimeout(() => { this._warte = null; this._renderButtons(); }, 4000);
+      }, 10000);
+      this._renderButtons();
+    };
   }
 
   dispose() {
