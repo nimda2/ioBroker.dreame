@@ -4147,7 +4147,8 @@ class Dreame extends utils.Adapter {
     if (this.mqttClient) {
       this.mqttClient.end();
     }
-    const url = (this.deviceArray[0] && this.deviceArray[0].bindDomain) || this.brand.mqttFallback;
+    // bindDomain (10000.mt.*) accepts the connection but sends no pushes, the app uses app.mt.* (TA2k/ioBroker.dreame#209)
+    const url = this.brand.mqttFallback;
     this.mqttClient = mqtt.connect('mqtts://' + url, {
       clientId: 'p_' + crypto.randomBytes(8).toString('hex'),
       username: this.session.uid,
@@ -5227,7 +5228,7 @@ class Dreame extends utils.Adapter {
 
             if (entry.contours && entry.contours.value) {
               for (const [contourId, contour] of entry.contours.value) {
-                const cId = Array.isArray(contourId) ? contourId.join('_') : contourId;
+                const cId = (Array.isArray(contourId) ? contourId.join('_') : String(contourId)).replace(/[^a-zA-Z0-9_-]/g, '_');
                 const contourPath = slotPath + '.contour' + cId;
                 await this.extendObject(contourPath, {
                   type: 'channel',
@@ -6531,7 +6532,7 @@ class Dreame extends utils.Adapter {
       // ack:false. An ack:true write (e.g. a manual value edit rather than a control
       // click) would otherwise be silently skipped by the ack check below with no
       // trace anywhere - make that failure mode visible instead.
-      if (state.ack && id.endsWith('.remote.custom-room-cleaning.start')) {
+      if (state.ack && state.val === true && id.endsWith('.remote.custom-room-cleaning.start')) {
         this.log.warn(
           `custom-room-cleaning: start received with ack=true, ignored (expected ack=false for a command)`,
         );
