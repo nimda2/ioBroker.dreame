@@ -4144,6 +4144,8 @@ class Dreame extends utils.Adapter {
     return ['string', 'text'];
   }
   async connectMqtt() {
+    this._hindernisTimer =
+      this._hindernisTimer || this.setInterval(() => this._hindernisFotos().catch((e) => this.log.debug(e.message)), 30000);
     if (this.mqttClient) {
       this.mqttClient.end();
     }
@@ -5719,6 +5721,65 @@ class Dreame extends utils.Adapter {
       this.log.info('WiFi heatmap rendered: ' + width + 'x' + height + ' (scale ' + scale + ')');
     } catch (e) {
       this.log.warn('Error rendering WiFi heatmap: ' + e.message);
+    }
+  }
+
+  // Fotos der erkannten Hindernisse (map.ai_obstacle) als dreame.0.hindernis/<id>.jpg ablegen.
+    async _hindernisFotos() {
+    this._hindernisStand = this._hindernisStand || new Map();
+    for (const device of this.deviceArray) {
+      const state = await this.getStateAsync(`${device.did}.map.ai_obstacle`);
+      let liste;
+      try {
+        liste = JSON.parse((state && state.val) || '[]');
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(liste)) continue;
+      for (const o of liste) {
+        if (!Array.isArray(o) || o.length < 12 || !/^\d+$/.test(String(o[4])) || String(o[11]) !== '2') continue;
+        const id = String(o[4]);
+        const versuche = this._hindernisStand.get(id) || 0;
+        if (versuche >= 3 || !o[5] || !o[6]) continue;
+        this._hindernisStand.set(id, versuche + 1);
+        try {
+          const bild = (await this._hindernisCloud(device, `${o[5]}-${id}`, String(o[6])));
+          if (!bild) continue;
+          if (bild[0] !== 0xff || bild[1] !== 0xd8) throw new Error('kein JPEG');
+          await this.setObjectNotExistsAsync('hindernis', { type: 'meta', common: { name: 'Hindernisfotos', type: 'meta.user' }, native: {} });
+          await this.writeFileAsync(`${this.namespace}.hindernis`, `${id}.jpg`, bild);
+          this._hindernisStand.set(id, 99);
+          this.log.info(`Hindernisfoto gespeichert: ${id}.jpg (${bild.length} B)`);
+        } catch (e) {
+          this.log.info(`Hindernisfoto ${id} nicht geladen: ${e.message}`);
+        }
+      }
+    }
+  }
+
+  // Wie Tasshack/dreame-vacuum get_obstacle_image: "<datei>-<id>" liegt in der Cloud, AES-128-ECB mit md5(key).
+  async _hindernisCloud(device, name, schluessel) {
+    const params = { did: String(device.did), uid: String(this.session.uid), model: device.model, filename: name.slice(1), region: 'eu' };
+    const res = await this.requestClient({
+      method: 'post',
+      url: `https://${this.brand.domain}/dreame-user-iot/iotfile/getOss1dDownloadUrl`,
+      headers: this.getHeaders(),
+      data: params,
+    }).catch((e) => ({ data: { fehler: e.response ? JSON.stringify(e.response.data) : e.message } }));
+    const url = res.data && res.data.data;
+    if (typeof url !== 'string' || !url.startsWith('http')) {
+      this.log.info('Hindernisfoto Cloud: ' + JSON.stringify(res.data).slice(0, 300));
+      return null;
+    }
+    try {
+      const datei = await this.requestClient({ method: 'get', url, responseType: 'arraybuffer' });
+      let roh = Buffer.from(datei.data);
+      if (roh.subarray(0, 5).toString() === 'data:') roh = Buffer.from(roh.toString().split(',')[1], 'base64');
+      const d = crypto.createDecipheriv('aes-128-ecb', crypto.createHash('md5').update(schluessel).digest(), null);
+      return Buffer.concat([d.update(roh), d.final()]);
+    } catch (e) {
+      this.log.info('Hindernisfoto Cloud: ' + e.message);
+      return null;
     }
   }
 
