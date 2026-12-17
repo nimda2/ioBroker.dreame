@@ -714,6 +714,7 @@ class Dreame extends utils.Adapter {
     this._lastWashBaseStatus = {};
     this._waterboxRemovalTimers = {};
     this.subscribeStates('*.remote.*');
+    this.subscribeStates('*.map.hindernisse-loeschen');
     this.subscribeStates('*.shortcuts.*.start');
     this.subscribeStates('*.status.shortcuts');
     this.subscribeStates('*.status.schedule');
@@ -5728,6 +5729,18 @@ class Dreame extends utils.Adapter {
     async _hindernisFotos() {
     this._hindernisStand = this._hindernisStand || new Map();
     for (const device of this.deviceArray) {
+      await this.setObjectNotExistsAsync(`${device.did}.map.hindernisse-loeschen`, {
+        type: 'state',
+        common: { name: 'Hindernisfotos löschen', type: 'boolean', role: 'button', read: true, write: true },
+        native: {},
+      });
+      await this.setObjectNotExistsAsync(`${device.did}.map.hindernis-aus`, {
+        type: 'state',
+        common: { name: 'Gelöschte Hindernisse', type: 'string', role: 'json', read: true, write: false },
+        native: {},
+      });
+      const ausState = await this.getStateAsync(`${device.did}.map.hindernis-aus`);
+      const aus = String((ausState && ausState.val) || '');
       const state = await this.getStateAsync(`${device.did}.map.ai_obstacle`);
       let liste;
       try {
@@ -5739,6 +5752,7 @@ class Dreame extends utils.Adapter {
       for (const o of liste) {
         if (!Array.isArray(o) || o.length < 12 || !/^\d+$/.test(String(o[4])) || String(o[11]) !== '2') continue;
         const id = String(o[4]);
+        if (aus.includes(`"${id}"`)) continue;
         const versuche = this._hindernisStand.get(id) || 0;
         if (versuche >= 3 || !o[5] || !o[6]) continue;
         this._hindernisStand.set(id, versuche + 1);
@@ -5755,6 +5769,36 @@ class Dreame extends utils.Adapter {
         }
       }
     }
+  }
+
+  // Löscht alle Hindernisfotos. Die bisherigen ids stehen danach in map.hindernis-aus und werden nicht wieder geladen.
+  async _hindernisseLoeschen(id) {
+    const basis = id.slice(0, id.lastIndexOf('.') + 1);
+    const lies = async (name) => {
+      const s = await this.getStateAsync(basis + name);
+      try {
+        const v = JSON.parse((s && s.val) || '[]');
+        return Array.isArray(v) ? v : [];
+      } catch {
+        return [];
+      }
+    };
+    const aus = new Set(await lies('hindernis-aus'));
+    for (const o of await lies('ai_obstacle')) {
+      if (Array.isArray(o) && o[4] !== undefined) aus.add(String(o[4]));
+    }
+    const ordner = `${this.namespace}.hindernis`;
+    const dateien = await this.readDirAsync(ordner, '').catch(() => []);
+    let n = 0;
+    for (const d of dateien) {
+      if (!/^\d+\.jpg$/.test(d.file)) continue;
+      aus.add(d.file.slice(0, -4));
+      await this.delFileAsync(ordner, d.file);
+      n++;
+    }
+    await this.setState(basis + 'hindernis-aus', JSON.stringify([...aus].slice(-500)), true);
+    await this.setState(id, false, true);
+    this.log.info(`Hindernisfotos gelöscht: ${n}`);
   }
 
   // Wie Tasshack/dreame-vacuum get_obstacle_image: "<datei>-<id>" liegt in der Cloud, AES-128-ECB mit md5(key).
@@ -6589,6 +6633,10 @@ class Dreame extends utils.Adapter {
    */
   async onStateChange(id, state) {
     if (state) {
+      if (id.endsWith('.map.hindernisse-loeschen')) {
+        if (!state.ack && state.val) await this._hindernisseLoeschen(id);
+        return;
+      }
       // custom-room-cleaning.start is a command (role:button) and must arrive with
       // ack:false. An ack:true write (e.g. a manual value edit rather than a control
       // click) would otherwise be silently skipped by the ack check below with no
