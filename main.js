@@ -4145,7 +4145,7 @@ class Dreame extends utils.Adapter {
   }
   async connectMqtt() {
     this._hindernisTimer =
-      this._hindernisTimer || this.setInterval(() => this._hindernisFotos().catch((e) => this.log.debug(e.message)), 30000);
+      this._hindernisTimer || this.setInterval(() => this._hindernisFotos().catch((e) => this.log.debug(e.message)), 10000);
     if (this.mqttClient) {
       this.mqttClient.end();
     }
@@ -5736,6 +5736,7 @@ class Dreame extends utils.Adapter {
         continue;
       }
       if (!Array.isArray(liste)) continue;
+      liste = await this._hindernisseDesAuftrags(device, liste);
       for (const o of liste) {
         if (!Array.isArray(o) || o.length < 12 || !/^\d+$/.test(String(o[4])) || String(o[11]) !== '2') continue;
         const id = String(o[4]);
@@ -5755,6 +5756,45 @@ class Dreame extends utils.Adapter {
         }
       }
     }
+  }
+
+  // Beginnt ein neuer Auftrag (task-status 0 -> ungleich 0), verschwinden die bisherigen Hindernisse samt Fotos.
+  // Was zum laufenden bzw. letzten Auftrag gehört, steht in map.hindernisse.
+  async _hindernisseDesAuftrags(device, liste) {
+    const basis = `${device.did}.map.`;
+    const lies = async (name, sonst) => {
+      const s = await this.getStateAsync(basis + name);
+      try {
+        return s && s.val ? JSON.parse(s.val) : sonst;
+      } catch {
+        return sonst;
+      }
+    };
+    const schreib = async (name, wert) => {
+      await this.setObjectNotExistsAsync(basis + name, {
+        type: 'state',
+        common: { name, type: 'string', role: 'json', read: true, write: false },
+        native: {},
+      });
+      await this.setStateChangedAsync(basis + name, JSON.stringify(wert), true);
+    };
+    const merker = await lies('hindernis-merker', { laeuft: null, alt: [] });
+    const status = await this.getStateAsync(`${device.did}.status.task-status`);
+    const laeuft = status && status.val !== null ? Number(status.val) !== 0 : merker.laeuft;
+    if (laeuft && merker.laeuft === false) {
+      merker.alt = liste.map((o) => String(o && o[4]));
+      const dateien = await this.readDirAsync(`${this.namespace}.hindernis`, '').catch(() => []);
+      for (const d of dateien) {
+        if (/^\d+\.jpg$/.test(d.file)) await this.delFileAsync(`${this.namespace}.hindernis`, d.file);
+      }
+      this._hindernisStand.clear();
+      this.log.info('Neuer Auftrag: Hindernisfotos gelöscht');
+    }
+    merker.laeuft = laeuft;
+    await schreib('hindernis-merker', merker);
+    const aktuell = liste.filter((o) => Array.isArray(o) && !merker.alt.includes(String(o[4])));
+    await schreib('hindernisse', aktuell);
+    return aktuell;
   }
 
   // Wie Tasshack/dreame-vacuum get_obstacle_image: "<datei>-<id>" liegt in der Cloud, AES-128-ECB mit md5(key).
